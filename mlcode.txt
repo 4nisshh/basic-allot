@@ -1,0 +1,156 @@
+import pandas as pd
+import torch
+import os
+import matplotlib.pyplot as plt
+
+# ======================================================
+# 1. FILE PATHS → CHANGE ONLY THIS PART IF NEEDED
+# ======================================================
+train_path = r"D:\MLproject\mnist_train.csv"
+test_path  = r"D:\MLproject\mnist_test.csv"
+
+# Check files exist
+print("Files in MLproject folder:", os.listdir(r"D:\MLproject"))
+
+# ======================================================
+# 2. LOAD DATA
+# ======================================================
+df_train = pd.read_csv(train_path)
+df_test = pd.read_csv(test_path)
+
+# Create validation set from train dataset
+df_val = df_train.sample(n=10000, random_state=42)
+df_train = df_train.drop(df_val.index)
+
+# Convert to tensors
+x_train = torch.tensor(df_train.drop('label', axis=1).values, dtype=torch.float32) / 255.0
+y_train = torch.tensor(df_train['label'].values, dtype=torch.long)
+
+x_valid = torch.tensor(df_val.drop('label', axis=1).values, dtype=torch.float32) / 255.0
+y_valid = torch.tensor(df_val['label'].values, dtype=torch.long)
+
+x_test = torch.tensor(df_test.drop('label', axis=1).values, dtype=torch.float32) / 255.0
+y_test = torch.tensor(df_test['label'].values, dtype=torch.long)
+
+print("Train shape:", x_train.shape)
+
+# ======================================================
+# 3. VISUALIZE FIRST IMAGE
+# ======================================================
+plt.imshow(x_train[0].view(28, 28), cmap='gray')
+plt.title(f"Label: {y_train[0].item()}")
+plt.show()
+
+# ======================================================
+# 4. CREATE DATA LOADERS
+# ======================================================
+from torch.utils.data import TensorDataset, DataLoader
+
+ds_train = TensorDataset(x_train, y_train)
+ds_valid = TensorDataset(x_valid, y_valid)
+ds_test  = TensorDataset(x_test, y_test)
+
+dl_train = DataLoader(ds_train, batch_size=64, shuffle=True)
+dl_valid = DataLoader(ds_valid, batch_size=64)
+dl_test  = DataLoader(ds_test, batch_size=64)
+
+# ======================================================
+# 5. TRAINING LOOP FUNCTIONS
+# ======================================================
+def calc_grad(xb, yb, model, loss_func):
+    preds = model(xb)
+    loss = loss_func(preds, yb)
+    loss.backward()
+
+def train_epoch(model, dl, loss_func, lr, params):
+    for xb, yb in dl:
+        calc_grad(xb, yb, model, loss_func)
+        with torch.no_grad():
+            for p in params:
+                p -= p.grad * lr
+                p.grad.zero_()
+
+def eval_model(model, dl, loss_func):
+    model.eval()
+    total_loss = 0
+    total_correct = 0
+    total_samples = 0
+
+    with torch.no_grad():
+        for xb, yb in dl:
+            preds = model(xb)
+            loss = loss_func(preds, yb)
+            total_loss += loss.item()
+
+            predicted = preds.argmax(dim=1)
+            total_correct += (predicted == yb).sum().item()
+            total_samples += yb.size(0)
+
+    avg_loss = total_loss / len(dl)
+    accuracy = total_correct / total_samples
+
+    print(f"Loss: {avg_loss:.5f}, Accuracy: {accuracy:.5f}")
+    model.train()
+
+# ======================================================
+# 6. DEFINE MODEL
+# ======================================================
+import torch.nn as nn
+
+model = nn.Sequential(
+    nn.Linear(784, 256),
+    nn.ReLU(),
+    nn.Linear(256, 128),
+    nn.ReLU(),
+    nn.Linear(128, 64),
+    nn.ReLU(),
+    nn.Linear(64, 10)
+)
+
+loss_func = nn.CrossEntropyLoss()
+lr = 0.01
+params = list(model.parameters())
+
+# ======================================================
+# 7. TRAIN MODEL
+# ======================================================
+num_epochs = 15
+
+for epoch in range(num_epochs):
+    print(f"Epoch {epoch+1}/{num_epochs}")
+    train_epoch(model, dl_train, loss_func, lr, params)
+    eval_model(model, dl_valid, loss_func)
+
+# ======================================================
+# 8. TEST SET EVALUATION
+# ======================================================
+print("\nTesting on test dataset:")
+eval_model(model, dl_test, loss_func)
+
+# ======================================================
+# 9. CONFIDENCE MATRIX PLOT
+# ======================================================
+import seaborn as sns
+import torch.nn.functional as F
+
+def confidence_matrix_plot(model, dl_test, num_classes=10):
+    model.eval()
+    conf_matrix = torch.zeros(num_classes, num_classes)
+
+    with torch.no_grad():
+        for xb, yb in dl_test:
+            logits = model(xb)
+            probs = F.softmax(logits, dim=1)
+            predicted = probs.argmax(dim=1)
+
+            for t, p, prob in zip(yb, predicted, probs):
+                conf_matrix[t, p] += prob[p]
+
+    plt.figure(figsize=(8, 6))
+    sns.heatmap(conf_matrix.numpy(), annot=True, fmt=".2f", cmap="Reds")
+    plt.xlabel("Predicted")
+    plt.ylabel("True")
+    plt.title("Confidence-Weighted Confusion Matrix")
+    plt.show()
+
+confidence_matrix_plot(model, dl_test)
